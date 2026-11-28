@@ -1367,6 +1367,7 @@ impl App {
                     if self.update_favorites(&path_changes) {
                         commands.push(self.update_config());
                     }
+                    commands.push(self.clear_cut_clipboard_if_consumed(paths));
                 }
 
                 if matches!(op, Operation::RemoveFromRecents { .. }) {
@@ -1661,6 +1662,36 @@ impl App {
         if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
             tab.cut_selected();
         }
+    }
+
+    /// After a cut selection is fully moved, flush the cut clipboard (cache, system
+    /// clipboard, and cut dimming) so a second paste does not retry the old paths.
+    fn clear_cut_clipboard_if_consumed(&mut self, moved_paths: &[PathBuf]) -> Task<Message> {
+        let ClipboardCache::Files(ClipboardPaste {
+            kind: ClipboardKind::Cut { .. },
+            paths: cut_paths,
+        }) = &self.clipboard_cache
+        else {
+            return Task::none();
+        };
+
+        if cut_paths.is_empty() || !cut_paths.iter().all(|p| moved_paths.contains(p)) {
+            return Task::none();
+        }
+
+        self.clipboard_cache = ClipboardCache::Empty;
+        let entities: Vec<_> = self.tab_model.iter().collect();
+        for entity in entities {
+            if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
+                tab.refresh_cut(&[]);
+            }
+        }
+
+        // Replace file MIME data so Ctrl+V cannot re-parse the old cut URIs.
+        clipboard::write_data(ClipboardCopy::new(
+            ClipboardKind::Copy,
+            std::iter::empty::<PathBuf>(),
+        ))
     }
 
     fn update_config(&mut self) -> Task<Message> {
